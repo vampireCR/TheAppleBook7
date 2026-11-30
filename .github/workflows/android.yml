@@ -3,7 +3,8 @@ name: Build TheAppleBook Android APK
 on:
   workflow_dispatch:
   push:
-    branches: [main]
+    branches:
+      - main
     paths:
       - '**'
       - '.github/workflows/android.yml'
@@ -30,6 +31,7 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
+
           WEB_ROOT="."
 
           if [ ! -s "$WEB_ROOT/index.html" ]; then
@@ -40,7 +42,7 @@ jobs:
           fi
 
           echo "web_root=$WEB_ROOT" >> "$GITHUB_OUTPUT"
-          echo "Apple Book source found in repository root."
+          echo "Apple Book source found."
           echo "Project files:"
           find "$WEB_ROOT" -maxdepth 2 -type f \
             ! -path './.git/*' | sort | head -100
@@ -67,20 +69,23 @@ jobs:
           WEB_ROOT: ${{ steps.webapp.outputs.web_root }}
         run: |
           set -euo pipefail
+
           PROJECT="$RUNNER_TEMP/theapplebook-android"
 
           mkdir -p "$PROJECT/app/src/main/java/com/theapplebook/mobile"
           mkdir -p "$PROJECT/app/src/main/assets"
           mkdir -p "$PROJECT/app/src/main/res/values"
 
-          # Copy the complete website. This project does not use app.js/style.css;
-          # its scripts and styles are referenced by index.html.
           rsync -a \
             --exclude='.git' \
             --exclude='.github' \
             --exclude='node_modules' \
             --exclude='build' \
             --exclude='.gradle' \
+            --exclude='android' \
+            --exclude='.env' \
+            --exclude='.env.*' \
+            --exclude='*.apk' \
             "$WEB_ROOT/" "$PROJECT/app/src/main/assets/"
 
           test -s "$PROJECT/app/src/main/assets/index.html"
@@ -93,4 +98,239 @@ jobs:
                   gradlePluginPortal()
               }
           }
+
           dependencyResolutionManagement {
+              repositoriesMode.set(RepositoriesMode.FAIL_ON_PROJECT_REPOS)
+              repositories {
+                  google()
+                  mavenCentral()
+              }
+          }
+
+          rootProject.name = "TheAppleBook"
+          include(":app")
+          EOF
+
+          cat > "$PROJECT/build.gradle" <<'EOF'
+          plugins {
+              id 'com.android.application' version '8.7.3' apply false
+          }
+          EOF
+
+          cat > "$PROJECT/gradle.properties" <<'EOF'
+          org.gradle.jvmargs=-Xmx3g -Dfile.encoding=UTF-8
+          org.gradle.parallel=true
+          android.useAndroidX=true
+          EOF
+
+          cat > "$PROJECT/app/build.gradle" <<'EOF'
+          plugins {
+              id 'com.android.application'
+          }
+
+          android {
+              namespace 'com.theapplebook.mobile'
+              compileSdk 35
+
+              defaultConfig {
+                  applicationId 'com.theapplebook.mobile'
+                  minSdk 23
+                  targetSdk 35
+                  versionCode 1
+                  versionName '1.0'
+              }
+
+              compileOptions {
+                  sourceCompatibility JavaVersion.VERSION_17
+                  targetCompatibility JavaVersion.VERSION_17
+              }
+
+              buildTypes {
+                  release {
+                      minifyEnabled false
+                  }
+                  debug {
+                      minifyEnabled false
+                  }
+              }
+          }
+
+          dependencies {
+              implementation 'androidx.webkit:webkit:1.12.1'
+          }
+          EOF
+
+          cat > "$PROJECT/app/src/main/res/values/styles.xml" <<'EOF'
+          <resources>
+              <style name="AppTheme" parent="@android:style/Theme.Material.Light.NoActionBar">
+                  <item name="android:fontFamily">sans</item>
+                  <item name="android:colorAccent">#641B2B</item>
+                  <item name="android:statusBarColor">#641B2B</item>
+                  <item name="android:navigationBarColor">#641B2B</item>
+                  <item name="android:windowLightStatusBar">false</item>
+                  <item name="android:windowActionModeOverlay">true</item>
+                  <item name="android:windowNoTitle">true</item>
+              </style>
+          </resources>
+          EOF
+
+          cat > "$PROJECT/app/src/main/AndroidManifest.xml" <<'EOF'
+          <manifest xmlns:android="http://schemas.android.com/apk/res/android">
+
+              <uses-permission android:name="android.permission.INTERNET" />
+              <uses-permission android:name="android.permission.ACCESS_NETWORK_STATE" />
+
+              <application
+                  android:allowBackup="false"
+                  android:usesCleartextTraffic="false"
+                  android:label="TheAppleBook"
+                  android:theme="@style/AppTheme"
+                  android:supportsRtl="true">
+
+                  <activity
+                      android:name=".MainActivity"
+                      android:configChanges="orientation|screenSize|keyboardHidden"
+                      android:exported="true"
+                      android:screenOrientation="unspecified">
+
+                      <intent-filter>
+                          <action android:name="android.intent.action.MAIN" />
+                          <category android:name="android.intent.category.LAUNCHER" />
+                      </intent-filter>
+
+                  </activity>
+              </application>
+          </manifest>
+          EOF
+
+          cat > "$PROJECT/app/src/main/java/com/theapplebook/mobile/MainActivity.java" <<'EOF'
+          package com.theapplebook.mobile;
+
+          import android.app.Activity;
+          import android.os.Bundle;
+          import android.webkit.WebChromeClient;
+          import android.webkit.WebResourceRequest;
+          import android.webkit.WebSettings;
+          import android.webkit.WebView;
+          import android.webkit.WebViewClient;
+          import android.view.WindowManager;
+
+          import androidx.webkit.WebViewAssetLoader;
+
+          public class MainActivity extends Activity {
+
+              private WebView webView;
+
+              @Override
+              protected void onCreate(Bundle savedInstanceState) {
+                  super.onCreate(savedInstanceState);
+
+                  getWindow().setStatusBarColor(0xFF641B2B);
+                  getWindow().setNavigationBarColor(0xFF641B2B);
+                  getWindow().setSoftInputMode(
+                      WindowManager.LayoutParams.SOFT_INPUT_ADJUST_RESIZE
+                  );
+
+                  webView = new WebView(this);
+                  setContentView(webView);
+
+                  WebViewAssetLoader assetLoader =
+                      new WebViewAssetLoader.Builder()
+                          .addPathHandler(
+                              "/assets/",
+                              new WebViewAssetLoader.AssetsPathHandler(this)
+                          )
+                          .build();
+
+                  WebSettings settings = webView.getSettings();
+                  settings.setJavaScriptEnabled(true);
+                  settings.setDomStorageEnabled(true);
+                  settings.setDatabaseEnabled(true);
+                  settings.setAllowFileAccess(false);
+                  settings.setAllowContentAccess(true);
+                  settings.setJavaScriptCanOpenWindowsAutomatically(true);
+                  settings.setSupportMultipleWindows(false);
+                  settings.setMediaPlaybackRequiresUserGesture(false);
+                  settings.setDefaultTextEncodingName("UTF-8");
+
+                  webView.setWebViewClient(new WebViewClient() {
+                      @Override
+                      public android.webkit.WebResourceResponse shouldInterceptRequest(
+                              WebView view, WebResourceRequest request) {
+                          return assetLoader.shouldInterceptRequest(request.getUrl());
+                      }
+
+                      @Override
+                      public boolean shouldOverrideUrlLoading(
+                              WebView view, WebResourceRequest request) {
+                          String url = request.getUrl().toString();
+
+                          if (url.startsWith("https://") ||
+                              url.startsWith("http://")) {
+                              view.loadUrl(url);
+                              return true;
+                          }
+
+                          return false;
+                      }
+                  });
+
+                  webView.setWebChromeClient(new WebChromeClient());
+
+                  webView.loadUrl(
+                      "https://appassets.androidplatform.net/assets/index.html"
+                  );
+              }
+
+              @Override
+              public void onBackPressed() {
+                  if (webView != null && webView.canGoBack()) {
+                      webView.goBack();
+                  } else {
+                      super.onBackPressed();
+                  }
+              }
+
+              @Override
+              protected void onDestroy() {
+                  if (webView != null) {
+                      webView.destroy();
+                      webView = null;
+                  }
+                  super.onDestroy();
+              }
+          }
+          EOF
+
+          echo "Android WebView project created successfully."
+
+      - name: Build debug APK
+        shell: bash
+        run: |
+          set -euo pipefail
+
+          PROJECT="$RUNNER_TEMP/theapplebook-android"
+
+          cd "$PROJECT"
+          gradle --no-daemon --stacktrace assembleDebug
+
+          APK="$PROJECT/app/build/outputs/apk/debug/app-debug.apk"
+
+          if [ ! -s "$APK" ]; then
+            echo "::error::APK was not generated."
+            exit 1
+          fi
+
+          mkdir -p "$GITHUB_WORKSPACE/apk-output"
+          cp "$APK" "$GITHUB_WORKSPACE/apk-output/TheAppleBook.apk"
+
+          echo "APK successfully built."
+          ls -lh "$GITHUB_WORKSPACE/apk-output/TheAppleBook.apk"
+
+      - name: Upload APK
+        uses: actions/upload-artifact@v4
+        with:
+          name: TheAppleBook-Android-APK
+          path: apk-output/TheAppleBook.apk
+          if-no-files-found: error
+          retention-days: 14
