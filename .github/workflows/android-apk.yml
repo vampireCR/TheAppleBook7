@@ -1,0 +1,464 @@
+name: Build TheAppleBook Android APK
+
+on:
+  workflow_dispatch:
+  push:
+    branches:
+      - main
+    paths:
+      - '**'
+      - '.github/workflows/android.yml'
+
+permissions:
+  contents: read
+
+concurrency:
+  group: android-apk-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  build-apk:
+    name: Build TheAppleBook APK
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Verify Apple Book source
+        id: webapp
+        shell: bash
+        run: |
+          set -euo pipefail
+
+          WEB_ROOT="."
+
+          if [ ! -s "$WEB_ROOT/index.html" ]; then
+            echo "::error::index.html was not found in the repository root."
+            echo "Repository contents:"
+            ls -la
+            exit 1
+          fi
+
+          echo "web_root=$WEB_ROOT" >> "$GITHUB_OUTPUT"
+          echo "Apple Book source found."
+          echo "Project files:"
+          find "$WEB_ROOT" -maxdepth 2 -type f \
+            ! -path './.git/*' | sort | head -100
+
+      - name: Set up JDK 17
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+
+      - name: Set up Android SDK
+        uses: android-actions/setup-android@v4
+        with:
+          packages: 'platform-tools platforms;android-35 build-tools;35.0.0'
+
+      - name: Set up Gradle
+        uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: '8.9'
+
+      - name: Create Android WebView project
+        shell: bash
+        env:
+          WEB_ROOT: ${{ steps.webapp.outputs.web_root }}
+        run: |
+          set -euo pipefail
+
+          PROJECT="$RUNNER_TEMP/theapplebook-android"
+
+          mkdir -p "$PROJECT/app/src/main/java/com/theapplebook/mobile"
+          mkdir -p "$PROJECT/app/src/main/assets"
+          mkdir -p "$PROJECT/app/src/main/res/values"
+
+          rsync -a \
+            --exclude='.git' \
+            --exclude='.github' \
+            --exclude='node_modules' \
+            --exclude='build' \
+            --exclude='.gradle' \
+            --exclude='android' \
+            --exclude='.env' \
+            --exclude='.env.*' \
+            --exclude='*.apk' \
+            "$WEB_ROOT/" "$PROJECT/app/src/main/assets/"
+
+          test -s "$PROJECT/app/src/main/assets/index.html"
+
+          cat > "$PROJECT/settings.gradle" <<'EOF'
+          pluginManagement {
+              repositories {
+                  google()
+                  mavenCentral()
+                  gradlePluginPortal()
+              }
+          }
+
+          dependencyResolutionManagement {
+              repositoriesMode.set(RepositoriesMode.FAIL_ON_PROJECT_REPOS)
+              repositories {
+                  google()
+                  mavenCentral()
+              }
+          }
+
+          rootProject.name = "TheAppleBook"
+          include(":app")
+          EOF
+
+          cat > "$PROJECT/build.gradle" <<'EOF'
+          plugins {
+              id 'com.android.application' version '8.7.3' apply false
+          }
+          EOF
+
+          cat > "$PROJECT/gradle.properties" <<'EOF'
+          org.gradle.jvmargs=-Xmx3g -Dfile.encoding=UTF-8
+          org.gradle.parallel=true
+          android.useAndroidX=true
+          EOF
+
+          cat > "$PROJECT/app/build.gradle" <<'EOF'
+          plugins {
+              id 'com.android.application'
+          }
+
+          android {
+              namespace 'com.theapplebook.mobile'
+              compileSdk 35
+
+              defaultConfig {
+                  applicationId 'com.theapplebook.mobile'
+                  minSdk 23
+                  targetSdk 35
+                  versionCode 1
+                  versionName '1.0'
+              }
+
+              compileOptions {
+                  sourceCompatibility JavaVersion.VERSION_17
+                  targetCompatibility JavaVersion.VERSION_17
+              }
+
+              buildTypes {
+                  release {
+                      minifyEnabled false
+                  }
+                  debug {
+                      minifyEnabled false
+                  }
+              }
+          }
+
+          dependencies {
+              implementation 'androidx.webkit:webkit:1.12.1'
+              implementation 'androidx.core:core:1.13.1'
+          }
+          EOF
+
+          cat > "$PROJECT/app/src/main/res/values/styles.xml" <<'EOF'
+          <resources>
+              <style name="AppTheme" parent="@android:style/Theme.Material.Light.NoActionBar">
+                  <item name="android:fontFamily">sans</item>
+                  <item name="android:colorAccent">#641B2B</item>
+                  <item name="android:statusBarColor">#641B2B</item>
+                  <item name="android:navigationBarColor">#641B2B</item>
+                  <item name="android:windowLightStatusBar">false</item>
+                  <item name="android:windowActionModeOverlay">true</item>
+                  <item name="android:windowNoTitle">true</item>
+              </style>
+          </resources>
+          EOF
+
+          cat > "$PROJECT/app/src/main/AndroidManifest.xml" <<'EOF'
+          <manifest xmlns:android="http://schemas.android.com/apk/res/android">
+
+              <uses-permission android:name="android.permission.INTERNET" />
+              <uses-permission android:name="android.permission.ACCESS_NETWORK_STATE" />
+              <uses-permission android:name="android.permission.RECORD_AUDIO" />
+              <uses-permission android:name="android.permission.READ_MEDIA_IMAGES" />
+              <uses-permission android:name="android.permission.READ_EXTERNAL_STORAGE" android:maxSdkVersion="32" />
+              <uses-feature android:name="android.hardware.microphone" android:required="false" />
+
+              <application
+                  android:requestLegacyExternalStorage="true"
+                  android:allowBackup="false"
+                  android:usesCleartextTraffic="false"
+                  android:label="TheAppleBook"
+                  android:theme="@style/AppTheme"
+                  android:supportsRtl="true">
+
+                  <activity
+                      android:name=".MainActivity"
+                      android:configChanges="orientation|screenSize|keyboardHidden"
+                      android:exported="true"
+                      android:screenOrientation="unspecified">
+
+                      <intent-filter>
+                          <action android:name="android.intent.action.MAIN" />
+                          <category android:name="android.intent.category.LAUNCHER" />
+                      </intent-filter>
+
+                  </activity>
+              </application>
+          </manifest>
+          EOF
+
+          cat > "$PROJECT/app/src/main/java/com/theapplebook/mobile/MainActivity.java" <<'EOF'
+          package com.theapplebook.mobile;
+
+          import android.Manifest;
+          import android.app.Activity;
+          import android.content.Intent;
+          import android.content.pm.PackageManager;
+          import android.net.Uri;
+          import android.os.Bundle;
+          import android.view.WindowManager;
+          import android.webkit.PermissionRequest;
+          import android.webkit.ValueCallback;
+          import android.webkit.WebChromeClient;
+          import android.webkit.WebResourceRequest;
+          import android.webkit.WebSettings;
+          import android.webkit.WebView;
+          import android.webkit.WebViewClient;
+
+          import androidx.core.app.ActivityCompat;
+          import androidx.core.content.ContextCompat;
+          import androidx.webkit.WebViewAssetLoader;
+
+          public class MainActivity extends Activity {
+
+              private WebView webView;
+              private ValueCallback<Uri[]> filePathCallback;
+              private static final int FILE_CHOOSER_REQUEST = 4201;
+              private static final int MIC_PERMISSION_REQUEST = 4202;
+              private PermissionRequest pendingWebPermissionRequest;
+
+              @Override
+              protected void onCreate(Bundle savedInstanceState) {
+                  super.onCreate(savedInstanceState);
+
+                  getWindow().setStatusBarColor(0xFF641B2B);
+                  getWindow().setNavigationBarColor(0xFF641B2B);
+                  getWindow().setSoftInputMode(
+                      WindowManager.LayoutParams.SOFT_INPUT_ADJUST_RESIZE
+                  );
+
+                  webView = new WebView(this);
+                  setContentView(webView);
+
+                  WebViewAssetLoader assetLoader =
+                      new WebViewAssetLoader.Builder()
+                          .addPathHandler(
+                              "/assets/",
+                              new WebViewAssetLoader.AssetsPathHandler(this)
+                          )
+                          .build();
+
+                  WebSettings settings = webView.getSettings();
+                  settings.setJavaScriptEnabled(true);
+                  settings.setDomStorageEnabled(true);
+                  settings.setDatabaseEnabled(true);
+                  settings.setAllowFileAccess(false);
+                  settings.setAllowContentAccess(true);
+                  settings.setJavaScriptCanOpenWindowsAutomatically(true);
+                  settings.setSupportMultipleWindows(false);
+                  settings.setMediaPlaybackRequiresUserGesture(false);
+                  settings.setDefaultTextEncodingName("UTF-8");
+
+                  webView.setWebViewClient(new WebViewClient() {
+                      @Override
+                      public android.webkit.WebResourceResponse shouldInterceptRequest(
+                              WebView view, WebResourceRequest request) {
+                          return assetLoader.shouldInterceptRequest(request.getUrl());
+                      }
+
+                      @Override
+                      public boolean shouldOverrideUrlLoading(
+                              WebView view, WebResourceRequest request) {
+                          String url = request.getUrl().toString();
+
+                          if (url.startsWith("https://") ||
+                              url.startsWith("http://")) {
+                              view.loadUrl(url);
+                              return true;
+                          }
+
+                          return false;
+                      }
+                  });
+
+                  webView.setWebChromeClient(new WebChromeClient() {
+                      // Makes <input type="file"> (photo/voice attachment pickers) open a real
+                      // file chooser. Without this override the WebView silently does nothing,
+                      // which is why photo uploads did not work in the APK build.
+                      @Override
+                      public boolean onShowFileChooser(
+                              WebView view,
+                              ValueCallback<Uri[]> callback,
+                              FileChooserParams params) {
+                          if (filePathCallback != null) {
+                              filePathCallback.onReceiveValue(null);
+                          }
+                          filePathCallback = callback;
+
+                          Intent intent = new Intent(Intent.ACTION_GET_CONTENT);
+                          intent.addCategory(Intent.CATEGORY_OPENABLE);
+                          String[] acceptTypes = params.getAcceptTypes();
+                          String mimeType = "*/*";
+                          if (acceptTypes != null && acceptTypes.length > 0
+                                  && acceptTypes[0] != null && !acceptTypes[0].isEmpty()) {
+                              mimeType = acceptTypes[0];
+                          }
+                          intent.setType(mimeType);
+
+                          try {
+                              startActivityForResult(
+                                  Intent.createChooser(intent, "Choose a file"),
+                                  FILE_CHOOSER_REQUEST
+                              );
+                          } catch (android.content.ActivityNotFoundException e) {
+                              filePathCallback = null;
+                              return false;
+                          }
+                          return true;
+                      }
+
+                      // Grants microphone access requested by the page (getUserMedia), which
+                      // voice messages need. Android's own runtime permission is requested
+                      // first; the WebView-level grant below only applies once that succeeds.
+                      @Override
+                      public void onPermissionRequest(final PermissionRequest request) {
+                          boolean wantsAudio = false;
+                          for (String res : request.getResources()) {
+                              if (PermissionRequest.RESOURCE_AUDIO_CAPTURE.equals(res)) {
+                                  wantsAudio = true;
+                              }
+                          }
+                          if (!wantsAudio) {
+                              request.deny();
+                              return;
+                          }
+                          if (ContextCompat.checkSelfPermission(MainActivity.this,
+                                  Manifest.permission.RECORD_AUDIO)
+                                  == PackageManager.PERMISSION_GRANTED) {
+                              request.grant(new String[]{PermissionRequest.RESOURCE_AUDIO_CAPTURE});
+                          } else {
+                              pendingWebPermissionRequest = request;
+                              ActivityCompat.requestPermissions(
+                                  MainActivity.this,
+                                  new String[]{Manifest.permission.RECORD_AUDIO},
+                                  MIC_PERMISSION_REQUEST
+                              );
+                          }
+                      }
+                  });
+
+                  webView.loadUrl(
+                      "https://appassets.androidplatform.net/assets/index.html"
+                  );
+              }
+
+              @Override
+              protected void onActivityResult(int requestCode, int resultCode, Intent data) {
+                  if (requestCode == FILE_CHOOSER_REQUEST) {
+                      if (filePathCallback == null) {
+                          super.onActivityResult(requestCode, resultCode, data);
+                          return;
+                      }
+                      Uri[] results = null;
+                      if (resultCode == Activity.RESULT_OK && data != null) {
+                          Uri single = data.getData();
+                          if (single != null) {
+                              results = new Uri[]{single};
+                          } else if (data.getClipData() != null) {
+                              int count = data.getClipData().getItemCount();
+                              results = new Uri[count];
+                              for (int i = 0; i < count; i++) {
+                                  results[i] = data.getClipData().getItemAt(i).getUri();
+                              }
+                          }
+                      }
+                      filePathCallback.onReceiveValue(results);
+                      filePathCallback = null;
+                      return;
+                  }
+                  super.onActivityResult(requestCode, resultCode, data);
+              }
+
+              @Override
+              public void onRequestPermissionsResult(
+                      int requestCode, String[] permissions, int[] grantResults) {
+                  if (requestCode == MIC_PERMISSION_REQUEST
+                          && pendingWebPermissionRequest != null) {
+                      boolean granted = grantResults.length > 0
+                              && grantResults[0] == PackageManager.PERMISSION_GRANTED;
+                      if (granted) {
+                          pendingWebPermissionRequest.grant(
+                              new String[]{PermissionRequest.RESOURCE_AUDIO_CAPTURE});
+                      } else {
+                          pendingWebPermissionRequest.deny();
+                      }
+                      pendingWebPermissionRequest = null;
+                      return;
+                  }
+                  super.onRequestPermissionsResult(requestCode, permissions, grantResults);
+              }
+
+              @Override
+              public void onBackPressed() {
+                  if (webView != null && webView.canGoBack()) {
+                      webView.goBack();
+                  } else {
+                      super.onBackPressed();
+                  }
+              }
+
+              @Override
+              protected void onDestroy() {
+                  if (webView != null) {
+                      webView.destroy();
+                      webView = null;
+                  }
+                  super.onDestroy();
+              }
+          }
+          EOF
+
+          echo "Android WebView project created successfully."
+
+      - name: Build debug APK
+        shell: bash
+        run: |
+          set -euo pipefail
+
+          PROJECT="$RUNNER_TEMP/theapplebook-android"
+
+          cd "$PROJECT"
+          gradle --no-daemon --stacktrace assembleDebug
+
+          APK="$PROJECT/app/build/outputs/apk/debug/app-debug.apk"
+
+          if [ ! -s "$APK" ]; then
+            echo "::error::APK was not generated."
+            exit 1
+          fi
+
+          mkdir -p "$GITHUB_WORKSPACE/apk-output"
+          cp "$APK" "$GITHUB_WORKSPACE/apk-output/TheAppleBook.apk"
+
+          echo "APK successfully built."
+          ls -lh "$GITHUB_WORKSPACE/apk-output/TheAppleBook.apk"
+
+      - name: Upload APK
+        uses: actions/upload-artifact@v4
+        with:
+          name: TheAppleBook-Android-APK
+          path: apk-output/TheAppleBook.apk
+          if-no-files-found: error
+          retention-days: 14
