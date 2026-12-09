@@ -1,8 +1,0 @@
-{
-  "name": "apple-book-desktop",
-  "productName": "Apple Book",
-  "version": "1.0.0",
-  "description": "Apple Book desktop app",
-  "main": "main.js",
-  "private": true
-}
